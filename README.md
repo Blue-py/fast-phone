@@ -830,3 +830,400 @@
       const count = cart.reduce((n,x)=>n+x.qty,0);
       $('#cartCount').textContent = count;
       const dict = I18
+      <script>
+      // ===== تكملة السكريبت =====
+
+      // تابع زر السلة مع الترجمة
+      function updateCartCount() {
+        const count = cart.reduce((n, x) => n + x.qty, 0);
+        $('#cartCount').textContent = count;
+        const dict = I18N[currentLang];
+        // تحديث نص زر السلة وفقًا للغة
+        const btn = $('#openCart');
+        if (btn) {
+          btn.innerHTML = (dict.cartButton || 'سلة ({{count}})').replace('{{count}}', `<span id="cartCount">${count}</span>`);
+        }
+      }
+
+      // حساب الإجمالي + تطبيق الكوبون (إن وجد)
+      let appliedCoupon = null;
+      function calcCartTotal() {
+        let total = 0;
+        cart.forEach(row => {
+          const p = products.find(x => x.id === row.id);
+          if (p) total += p.price * row.qty;
+        });
+        let discount = 0;
+        if (appliedCoupon && appliedCoupon.active) {
+          discount = Math.round(total * (appliedCoupon.percent / 100));
+        }
+        return { total, discount, grand: Math.max(total - discount, 0) };
+      }
+
+      // رسم السلة
+      function renderCart() {
+        const box = $('#cartItems');
+        if (!box) return;
+        if (!cart.length) {
+          box.innerHTML = `<div class="empty">${currentLang==='ar'?'السلة فارغة حالياً':'Le panier est vide'}</div>`;
+        } else {
+          box.innerHTML = cart.map(row => {
+            const p = products.find(x => x.id === row.id);
+            if (!p) return '';
+            return `
+              <div class="row" data-id="${row.id}">
+                <div>
+                  <div class="name">${p.name}</div>
+                  <div class="pill" style="margin-top:.2rem">${formatPrice(p.price)} × ${row.qty}</div>
+                </div>
+                <div class="qty">
+                  <button class="icon-btn" data-act="dec">➖</button>
+                  <strong>${row.qty}</strong>
+                  <button class="icon-btn" data-act="inc">➕</button>
+                  <button class="icon-btn" data-act="del" title="${currentLang==='ar'?'حذف':'Supprimer'}">🗑</button>
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+        const { total, discount, grand } = calcCartTotal();
+        $('#cartTotal').textContent = formatPrice(grand);
+        // تفعيل أزرار عناصر السلة
+        $$('#cartItems .row .icon-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const row = btn.closest('.row');
+            const id = row.getAttribute('data-id');
+            const act = btn.getAttribute('data-act');
+            const idx = cart.findIndex(x => x.id === id);
+            if (idx === -1) return;
+            if (act === 'inc') cart[idx].qty++;
+            if (act === 'dec') { cart[idx].qty = Math.max(1, cart[idx].qty - 1); }
+            if (act === 'del') cart.splice(idx, 1);
+            saveLS(LS_KEYS.CART, cart);
+            updateCartCount();
+            renderCart();
+          });
+        });
+      }
+
+      // تطبيق الكوبون
+      $('#applyCoupon').addEventListener('click', () => {
+        const code = ($('#couponInput').value || '').trim().toUpperCase();
+        if (!code) return toast(currentLang==='ar'?'أدخل الكود':'Entrez le code');
+        const c = coupons.find(x => x.code.toUpperCase() === code && x.active);
+        if (!c) { appliedCoupon = null; toast(currentLang==='ar'?'كوبون غير صالح':'Code invalide'); renderCart(); return; }
+        appliedCoupon = c;
+        toast(currentLang==='ar'?'تم تطبيق الخصم':'Remise appliquée');
+        renderCart();
+      });
+
+      // تفريغ السلة
+      $('#clearCart').addEventListener('click', () => {
+        cart = [];
+        saveLS(LS_KEYS.CART, cart);
+        appliedCoupon = null;
+        $('#couponInput').value = '';
+        updateCartCount();
+        renderCart();
+      });
+
+      // فتح/تركيز السلة (هي مثبتة، نستخدم Toast بسيط)
+      $('#openCart').addEventListener('click', () => {
+        toast(currentLang==='ar'?'تم فتح السلة على اليمين':'Panier ouvert à droite');
+      });
+
+      // إنشاء رسالة الطلب وفتح محادثة المالك
+      function openCheckout() {
+        if (!cart.length) return toast(currentLang==='ar'?'السلة فارغة':'Panier vide');
+
+        const { total, discount, grand } = calcCartTotal();
+        const lines = cart.map(row => {
+          const p = products.find(x => x.id === row.id);
+          return p ? `• ${p.name} × ${row.qty} = ${formatPrice(p.price * row.qty)}` : '';
+        }).filter(Boolean);
+
+        const header = currentLang==='ar' ? 'طلب جديد من تطبيق Fast Phone' : 'Nouvelle commande depuis Fast Phone';
+        const totLine = `${currentLang==='ar'?'المجموع':'Total'}: ${formatPrice(total)}`;
+        const discLine = discount ? `\n${currentLang==='ar'?'الخصم':'Remise'}: -${formatPrice(discount)}` : '';
+        const grandLine = `\n${currentLang==='ar'?'الإجمالي بعد الخصم':'Total à payer'}: ${formatPrice(grand)}`;
+        const note = currentLang==='ar'?'من فضلك أكدوا التوفر والموعد.':'Merci de confirmer la disponibilité et le délai.';
+
+        const msg = `${header}\n\n${lines.join('\n')}\n\n${totLine}${discLine}${grandLine}\n\n${note}`;
+
+        // اختيار منصة الدردشة
+        let url = '';
+        if (OWNER_CHAT.type === 'whatsapp') {
+          // رقم بدون +
+          const phone = (OWNER_CHAT.phone || '').replace(/[^\d]/g,'');
+          url = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
+        } else if (OWNER_CHAT.type === 'telegram') {
+          url = `https://t.me/${OWNER_CHAT.telegramUser}?text=${encodeURIComponent(msg)}`;
+        } else if (OWNER_CHAT.type === 'messenger') {
+          url = `https://m.me/${OWNER_CHAT.messengerUser}?text=${encodeURIComponent(msg)}`;
+        } else {
+          // افتراضي واتساب
+          const phone = (OWNER_CHAT.phone || '').replace(/[^\d]/g,'');
+          url = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
+        }
+        window.open(url, '_blank');
+      }
+
+      $('#checkoutBtn').addEventListener('click', openCheckout);
+
+      // ================================
+      // البحث والفرز والفلاتر
+      // ================================
+      $('#searchInput').addEventListener('input', () => renderCatalog());
+      $('#clearSearch').addEventListener('click', () => { $('#searchInput').value=''; renderCatalog(); });
+
+      $('#sortSelect').addEventListener('change', renderCatalog);
+
+      $('#filterInStock').addEventListener('click', (e) => {
+        e.currentTarget.classList.toggle('active');
+        renderCatalog();
+      });
+
+      $('#resetFilters').addEventListener('click', () => {
+        $('#sortSelect').value = 'pop';
+        $('#filterInStock').classList.remove('active');
+        $('#searchInput').value = '';
+        renderCatalog();
+      });
+
+      // ================================
+      // اللغة والثيم
+      // ================================
+      $('#langBtn').addEventListener('click', () => {
+        setLang(currentLang === 'ar' ? 'fr' : 'ar');
+      });
+
+      $('#themeBtn').addEventListener('click', toggleTheme);
+
+      // تطبيق الثيم المفضل عند التحميل
+      setTheme(localStorage.getItem(LS_KEYS.THEME) || 'dark');
+
+      // ================================
+      // سنة الفوتر
+      // ================================
+      $('#year').textContent = new Date().getFullYear();
+
+      // ================================
+      // تسجيل الدخول (نسخة تجريبية بدون Firebase)
+      // ملاحظة: هذه محاكاة محلية. للاستعمال الحقيقي فعّل Firebase Auth.
+      // ================================
+      let currentUser = null;
+
+      function refreshUserUI() {
+        if (currentUser) {
+          $('#loginBtn').style.display = 'none';
+          $('#userMenu').style.display = 'inline-flex';
+          $('#userName').textContent = currentUser.email;
+          $('#userAvatar').src = currentUser.photoURL || 'https://i.pravatar.cc/64?img=12';
+          $('#ownerEmailBadge').textContent = `${currentLang==='ar'?'حساب المالك:':'Propriétaire :'} ${OWNER_EMAIL}`;
+        } else {
+          $('#loginBtn').style.display = 'inline-flex';
+          $('#userMenu').style.display = 'none';
+        }
+      }
+
+      $('#loginBtn').addEventListener('click', () => {
+        const email = prompt(currentLang==='ar'?'أدخل بريدك الإلكتروني (محاكاة دخول)':'Entrez votre email (simulation de connexion)');
+        if (!email) return;
+        currentUser = { email, photoURL: '' };
+        refreshUserUI();
+        toast(currentLang==='ar'?'تم تسجيل الدخول (محاكاة)':'Connecté (simulation)');
+      });
+
+      $('#logoutBtn').addEventListener('click', () => {
+        currentUser = null;
+        refreshUserUI();
+        toast(currentLang==='ar'?'تم تسجيل الخروج':'Déconnecté');
+      });
+
+      // هل المستخدم مالك؟
+      function isOwner() { return currentUser && currentUser.email && currentUser.email.toLowerCase() === OWNER_EMAIL.toLowerCase(); }
+
+      // ================================
+      // لوحة تحكم المالك (CRUD)
+      // ================================
+      const ownerDialog = $('#ownerDialog');
+      $('#openOwnerPanel').addEventListener('click', () => {
+        if (!isOwner()) {
+          return toast(currentLang==='ar'?'هذه الميزة للمالك فقط':'Réservé au propriétaire');
+        }
+        syncSelects();
+        ownerDialog.showModal();
+      });
+      $('#closeOwnerDialog').addEventListener('click', () => ownerDialog.close());
+
+      // مزامنة قوائم الاختيار
+      function syncSelects() {
+        const pSel = $('#productSelect');
+        pSel.innerHTML = products.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+        const sSel = $('#serviceSelect');
+        sSel.innerHTML = services.map(s => `<option value="${s.id}">${s.title}</option>`).join('');
+        const cSel = $('#couponSelect');
+        cSel.innerHTML = coupons.map(c => `<option value="${c.code}">${c.code} — ${c.percent}% ${c.active ? '✓' : '✗'}</option>`).join('');
+      }
+
+      // — المنتجات
+      $('#addProduct').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const item = {
+          id: uid('p'),
+          name: $('#pName').value.trim(),
+          price: Number($('#pPrice').value || 0),
+          oldPrice: Number($('#pOldPrice').value || 0),
+          stock: Number($('#pStock').value || 0),
+          image: $('#pImage').value.trim(),
+          category: $('#pCategory').value,
+          pop: 0,
+          createdAt: Date.now()
+        };
+        if (!item.name) return toast(currentLang==='ar'?'أدخل اسم المنتج':'Nom requis');
+        products.push(item);
+        saveLS(LS_KEYS.PRODUCTS, products);
+        renderCatalog(); syncSelects();
+        toast(currentLang==='ar'?'تمت الإضافة':'Ajouté');
+      });
+
+      $('#updateProduct').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const id = $('#productSelect').value;
+        const p = products.find(x => x.id === id);
+        if (!p) return;
+        p.name = $('#pName').value.trim() || p.name;
+        p.price = Number($('#pPrice').value || p.price);
+        p.oldPrice = Number($('#pOldPrice').value || p.oldPrice);
+        p.stock = Number($('#pStock').value || p.stock);
+        p.image = $('#pImage').value.trim() || p.image;
+        p.category = $('#pCategory').value || p.category;
+        saveLS(LS_KEYS.PRODUCTS, products);
+        renderCatalog(); syncSelects();
+        toast(currentLang==='ar'?'تم التعديل':'Mis à jour');
+      });
+
+      $('#deleteProduct').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const id = $('#productSelect').value;
+        const idx = products.findIndex(x => x.id === id);
+        if (idx === -1) return;
+        products.splice(idx, 1);
+        saveLS(LS_KEYS.PRODUCTS, products);
+        renderCatalog(); syncSelects();
+        toast(currentLang==='ar'?'تم الحذف':'Supprimé');
+      });
+
+      // — الخدمات
+      $('#addService').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const s = {
+          id: uid('s'),
+          title: $('#sTitle').value.trim(),
+          desc: $('#sDesc').value.trim(),
+          price: Number($('#sPrice').value || 0)
+        };
+        if (!s.title) return toast(currentLang==='ar'?'أدخل عنوان الخدمة':'Titre requis');
+        services.push(s);
+        saveLS(LS_KEYS.SERVICES, services);
+        renderServices(); syncSelects();
+        toast(currentLang==='ar'?'تمت الإضافة':'Ajouté');
+      });
+
+      $('#updateService').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const id = $('#serviceSelect').value;
+        const s = services.find(x => x.id === id);
+        if (!s) return;
+        s.title = $('#sTitle').value.trim() || s.title;
+        s.desc = $('#sDesc').value.trim() || s.desc;
+        s.price = Number($('#sPrice').value || s.price);
+        saveLS(LS_KEYS.SERVICES, services);
+        renderServices(); syncSelects();
+        toast(currentLang==='ar'?'تم التعديل':'Mis à jour');
+      });
+
+      $('#deleteService').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const id = $('#serviceSelect').value;
+        const idx = services.findIndex(x => x.id === id);
+        if (idx === -1) return;
+        services.splice(idx, 1);
+        saveLS(LS_KEYS.SERVICES, services);
+        renderServices(); syncSelects();
+        toast(currentLang==='ar'?'تم الحذف':'Supprimé');
+      });
+
+      // — القسائم
+      $('#addCoupon').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const c = {
+          code: ($('#cCode').value || '').trim(),
+          percent: Number($('#cPercent').value || 0),
+          active: $('#cActive').value === 'true'
+        };
+        if (!c.code) return toast(currentLang==='ar'?'أدخل الكود':'Code requis');
+        const exists = coupons.find(x => x.code.toUpperCase() === c.code.toUpperCase());
+        if (exists) { exists.percent = c.percent; exists.active = c.active; }
+        else coupons.push(c);
+        saveLS(LS_KEYS.COUPONS, coupons);
+        syncSelects();
+        toast(currentLang==='ar'?'تم الحفظ':'Enregistré');
+      });
+
+      $('#deleteCoupon').addEventListener('click', () => {
+        if (!isOwner()) return;
+        const val = $('#couponSelect').value;
+        const idx = coupons.findIndex(x => x.code === val);
+        if (idx === -1) return;
+        coupons.splice(idx, 1);
+        saveLS(LS_KEYS.COUPONS, coupons);
+        syncSelects();
+        toast(currentLang==='ar'?'تم الحذف':'Supprimé');
+      });
+
+      // — النسخ الاحتياطي/الاسترجاع
+      $('#backupBtn').addEventListener('click', () => {
+        const data = { products, services, coupons };
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `fastphone-backup-${new Date().toISOString().slice(0,10)}.json`;
+        a.click();
+      });
+
+      $('#restoreBtn').addEventListener('click', () => {
+        $('#importFile').click();
+      });
+
+      $('#importBtn').addEventListener('click', () => {
+        $('#importFile').click();
+      });
+
+      $('#importFile').addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const text = await file.text();
+        try {
+          const data = JSON.parse(text);
+          if (Array.isArray(data.products)) { products = data.products; saveLS(LS_KEYS.PRODUCTS, products); }
+          if (Array.isArray(data.services)) { services = data.services; saveLS(LS_KEYS.SERVICES, services); }
+          if (Array.isArray(data.coupons)) { coupons = data.coupons; saveLS(LS_KEYS.COUPONS, coupons); }
+          renderCatalog(); renderServices(); syncSelects();
+          toast(currentLang==='ar'?'تم الاستيراد':'Importé');
+        } catch {
+          toast(currentLang==='ar'?'ملف غير صالح':'Fichier invalide');
+        } finally {
+          e.target.value = '';
+        }
+      });
+
+      // أول تحميل
+      applyI18n();
+      renderCatalog();
+      renderServices();
+      renderCart();
+      refreshUserUI();
+      </script>
+</body>
+</html>
